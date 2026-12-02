@@ -3,6 +3,7 @@ import os
 for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
     os.environ[name] = '1'
 import argparse
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from multiprocessing import get_context
 from datetime import datetime, timezone
@@ -12,7 +13,7 @@ import sys
 import time
 import numpy as np
 from realtime_model import (COMBINATIONS,SHORT_RANGES,LONG_RANGES,SHORT_HORIZONS,
-    LONG_HORIZONS,prepare_series,feature_matrix,train_range,make_result,calibrate,validate_series)
+    LONG_HORIZONS,prepare_series,feature_matrix,train_range,make_result,baseline_forecast,calibrate,validate_series)
 from diagnostics import safe_error,project_connection,ConnectionStageError
 from realtime_store import connect,load_payloads,save_payloads,save_results,read_prices,check_outcomes,health
 
@@ -129,6 +130,12 @@ def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combin
                 if model and model.get('status')=='ready' and origin-model.get('trained_through',0)>60:
                     model=dict(status='training',reason='Waiting for a recently trained Python model')
                 result=make_result(model,corrections.get(key),x,valid)
+                if mode == 'predict' and result['status'] in ('training', 'insufficient_history'):
+                    trend = baseline_forecast(times, values, origin, window, horizon)
+                    if trend['status'] == 'ready':
+                        trend['training_status'] = result['status']
+                        trend['training_reason'] = result['reason']
+                        result = trend
                 result.update(stock_id=stock,style=style,analysis_minutes=window,horizon_minutes=horizon,
                     origin_minute=origin,origin_price=float(values[-1]),computed_at=time.time(),
                     max_age_minutes=15,prediction_engine='python',execution_mode='github-actions')
@@ -145,8 +152,12 @@ def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combin
         elapsed=time.monotonic()-started
         if mode != 'train':
             health(conn,elapsed,sum(r['status']=='ready' for r in results.values()),0.)
-        print(json.dumps(dict(event='actions_cycle',project=project,trained=train_due,calibrated=calibrate_due,
-            combinations=len(results),ready=sum(r['status']=='ready' for r in results.values()),seconds=round(elapsed,3))),flush=True)
+        statuses = Counter(r['status'] for r in results.values())
+        trends = sum(bool(r.get('forecast_method')) for r in results.values())
+        print(json.dumps(dict(event='actions_cycle',project=project,stock=stock_id,
+            trained=train_due,calibrated=calibrate_due,combinations=len(results),
+            ready=statuses['ready'],ml_ready=statuses['ready']-trends,trend_ready=trends,
+            statuses=dict(statuses),seconds=round(elapsed,3))),flush=True)
 
 
 def cache_output():
