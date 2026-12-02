@@ -2,6 +2,7 @@ name: Short-term ML master stop
 on: workflow_dispatch
 permissions:
   contents: read
+  actions: write
 concurrency:
   group: short-term-ml-control
   cancel-in-progress: false
@@ -23,3 +24,49 @@ jobs:
           cache-dependency-path: python/stock_ml/requirements.txt
       - run: python -m pip install -r python/stock_ml/requirements.txt
       - run: python python/stock_ml/short_term_cycles.py stop
+      - name: Cancel and verify short-term ML runs
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import time
+          
+          root = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs"
+          managed = re.compile(
+              r"\.github/workflows/short-term-(?:prediction-test-all|"
+              r"prediction-batch-[1-6]|backtest-batch-[1-9]|model-training|model-calibration)\.yml"
+          )
+          
+          def api(path, *options, check=True):
+              return subprocess.run(["gh", "api", *options, path], check=check,
+                                    capture_output=True, text=True)
+          
+          def active_runs():
+              ids = set()
+              for status in ("queued", "in_progress", "waiting", "pending", "requested"):
+                  pages = api(f"{root}?branch=main&status={status}&per_page=100",
+                              "--paginate", "--slurp")
+                  for page in json.loads(pages.stdout):
+                      ids.update(run["id"] for run in page["workflow_runs"]
+                                 if managed.fullmatch(run["path"].split("@", 1)[0]))
+              return ids
+          
+          # Give GitHub's normal cancellation a brief chance before forcing it.
+          for run_id in sorted(active_runs()):
+              api(f"{root}/{run_id}/cancel", "-X", "POST", check=False)
+          
+          deadline = time.monotonic() + 90
+          while remaining := active_runs():
+              if time.monotonic() >= deadline:
+                  raise SystemExit(f"GitHub still reports active ML runs: {sorted(remaining)}")
+              time.sleep(5)
+              for run_id in sorted(remaining):
+                  api(f"{root}/{run_id}/force-cancel", "-X", "POST", check=False)
+          
+          print("No active or queued short-term ML runs remain on main.")
+          PY
