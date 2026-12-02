@@ -1,0 +1,9 @@
+{
+  "synthetic": true,
+  "stocks": 35,
+  "combinations": 3640,
+  "history_days": 180,
+  "one_stock_training_seconds": 0.7615095539999857,
+  "warm_all_stocks_inference_seconds": [0.44692950499984363, 0.38268644000004315, 0.41962432000013905],
+  "scope": "CPU only in the development environment. Excludes database, network, browser latency and host contention."
+}

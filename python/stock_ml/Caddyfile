@@ -1,0 +1,3 @@
+{$ML_DOMAIN} {
+    reverse_proxy ml:8080
+}

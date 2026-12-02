@@ -1,0 +1,25 @@
+services:
+  ml:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: '8080'
+    ports:
+      - '127.0.0.1:8080:8080'
+    stop_grace_period: 45s
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    environment:
+      ML_DOMAIN: ${ML_DOMAIN:?Set ML_DOMAIN to your server hostname}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  caddy_data:
+  caddy_config:
