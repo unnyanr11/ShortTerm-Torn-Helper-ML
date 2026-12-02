@@ -47,19 +47,19 @@ def merge_prices(old, rows, cutoff):
     return old_t[keep], old_p[keep]
 
 
-def read_prices(conn, stock, old, watermark):
+def read_prices(conn, stock, old, watermark, *, history_minutes=259200):
     query_time = conn.execute('select now()').fetchone()[0]
     if watermark is None:
         rows = conn.execute('''select observed_at,price from stock_engine.prices
-            where stock_id=%s and observed_at>=now()-interval '180 days'
-            order by observed_at''', (stock,)).fetchall()
+            where stock_id=%s and observed_at>=now()-(%s * interval '1 minute')
+            order by observed_at''', (stock, history_minutes)).fetchall()
     else:
         # Overlap handles normal in-flight collector transactions and backfill.
         rows = conn.execute('''select observed_at,price from stock_engine.prices
             where stock_id=%s and received_at >= %s - interval '2 minutes'
-            and observed_at>=now()-interval '180 days' order by observed_at''',
-            (stock, watermark)).fetchall()
-    cutoff = int(query_time.timestamp() // 60) - 259200
+            and observed_at>=now()-(%s * interval '1 minute') order by observed_at''',
+            (stock, watermark, history_minutes)).fetchall()
+    cutoff = int(query_time.timestamp() // 60) - history_minutes
     return merge_prices(old, rows, cutoff), query_time
 
 

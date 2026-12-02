@@ -126,7 +126,9 @@ def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combin
         results={}
         for stock in stocks:
             old,watermark=cache_load(project,stock)
-            (times,values),watermark=read_prices(conn,stock,old,watermark)
+            # Keep a day of headroom for the longest prediction window.
+            history_minutes = max(SHORT_RANGES) + 1440 if mode == 'predict' else 259200
+            (times,values),watermark=read_prices(conn,stock,old,watermark,history_minutes=history_minutes)
             cache_save(project,stock,(times,values),watermark)
             if not len(times):
                 continue

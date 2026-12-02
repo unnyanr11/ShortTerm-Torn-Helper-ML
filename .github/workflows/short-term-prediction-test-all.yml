@@ -30,10 +30,22 @@ jobs:
         run: python python/stock_ml/short_term_cycles.py status
         env:
           STOCK_ML_COORDINATOR_DSN: ${{ secrets.STOCK_ML_COORDINATOR_DSN }}
+      # Cache only virtual market prices and the incremental read watermark.
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: .stock-ml-price-cache
+          key: short-term-predict-prices-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: short-term-predict-prices-v1-
       - name: Predict all 35 stocks
+        id: stock_prices
         run: python python/stock_ml/actions_runner.py --mode predict --first-stock 1 --last-stock 35
         env:
           STOCK_ML_PROJECTS_JSON: ${{ secrets.STOCK_ML_PROJECTS_JSON }}
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        if: ${{ !cancelled() && steps.stock_prices.outputs.cache_save == 'true' }}
+        with:
+          path: .stock-ml-price-cache
+          key: short-term-predict-prices-v1-${{ github.run_id }}-${{ github.run_attempt }}
   retrigger:
     name: Retrigger after five minutes
     if: github.repository == 'unnyanr11/ShortTerm-Torn-Helper-ML' && github.ref == 'refs/heads/main' && inputs.retrigger
