@@ -39,6 +39,11 @@ jobs:
           cache: pip
           cache-dependency-path: python/stock_ml/requirements.txt
       - run: python -m pip install -r python/stock_ml/requirements.txt
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: .stock-ml-price-cache
+          key: short-term-backtest-5-prices-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: short-term-backtest-5-prices-v1-
       - id: run
         env:
           EXACT_CYCLE: ${{ inputs.exact_cycle }}
@@ -52,6 +57,11 @@ jobs:
           options=()
           if [[ "$EXACT_CYCLE" == true ]]; then options+=(--exact-cycle); fi
           python python/stock_ml/short_term_cycles.py backtest --batch 5 --cycle "$anchor" "${options[@]}"
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        if: ${{ !cancelled() && steps.run.outputs.cache_save == 'true' }}
+        with:
+          path: .stock-ml-price-cache
+          key: short-term-backtest-5-prices-v1-${{ github.run_id }}-${{ github.run_attempt }}
   calibrate:
     needs: backtest
     if: needs.backtest.outputs.calibrate == 'true'

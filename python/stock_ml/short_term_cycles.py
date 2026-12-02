@@ -14,10 +14,10 @@ for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 import numpy as np
 from psycopg.types.json import Jsonb
 
-from actions_runner import stock_assignments
+from actions_runner import cache_load, cache_output, cache_save, stock_assignments
 from diagnostics import safe_error
 from realtime_model import SHORT_HORIZONS, SHORT_RANGES, baseline_forecast, calibrate, feature_matrix, infer, prepare_series, train_range
-from realtime_store import connect, save_payloads
+from realtime_store import connect, read_prices, save_payloads
 
 FOLDS = 30
 DAY_MINUTES = 1440
@@ -108,12 +108,25 @@ def backtest_stock(task):
                 (cycle, stock)).fetchall()}
             if len(completed) == FOLDS:
                 return True
-            rows = shard.execute("""select extract(epoch from observed_at)::bigint / 60, price
-                from stock_engine.prices where stock_id=%s
-                and observed_at > %s - interval '180 days' and observed_at <= %s
-                order by observed_at""", (stock, cycle, cycle)).fetchall()
-            times = np.asarray([row[0] for row in rows], dtype=np.int64)
-            prices = np.asarray([row[1] for row in rows], dtype=float)
+            if abs((datetime.now(UTC) - cycle).total_seconds()) < 23 * 3600:
+                # A day of headroom covers cycle boundaries and recent retries.
+                old, watermark = cache_load(project, stock)
+                (times, prices), watermark = read_prices(
+                    shard, stock, old, watermark, history_minutes=181 * DAY_MINUTES
+                )
+                if len(times):
+                    cache_save(project, stock, (times, prices), watermark)
+                cycle_minute = int(cycle.timestamp() // 60)
+                inside = (times > cycle_minute - 180 * DAY_MINUTES) & (times <= cycle_minute)
+                times, prices = times[inside], prices[inside]
+            else:
+                # Historical retries may need observations outside the rolling cache.
+                rows = shard.execute("""select extract(epoch from observed_at)::bigint / 60, price
+                    from stock_engine.prices where stock_id=%s
+                    and observed_at > %s - interval '180 days' and observed_at <= %s
+                    order by observed_at""", (stock, cycle, cycle)).fetchall()
+                times = np.asarray([row[0] for row in rows], dtype=np.int64)
+                prices = np.asarray([row[1] for row in rows], dtype=float)
             latest = int(cycle.timestamp() // 60) - DAY_MINUTES
             for fold in range(FOLDS):
                 ensure_running(registry, cycle)
@@ -237,8 +250,10 @@ def main():
             ids = batch_stocks(args.batch)
             assignments = stock_assignments(ids.start, ids.stop - 1, config)
             with ProcessPoolExecutor(max_workers=len(ids), mp_context=get_context("spawn")) as pool:
-                if not all(list(pool.map(backtest_stock, [(*entry, cycle) for entry in assignments]))):
-                    raise RuntimeError("Stock backtest failed. Retry this batch and cycle")
+                results = list(pool.map(backtest_stock, [(*entry, cycle) for entry in assignments]))
+            cache_output()
+            if not all(results):
+                raise RuntimeError("Stock backtest failed. Retry this batch and cycle")
             due = finish_batch(conn, cycle, args.batch)
             output = os.getenv("GITHUB_OUTPUT")
             if output:

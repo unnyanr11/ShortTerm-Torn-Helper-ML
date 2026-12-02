@@ -25,9 +25,9 @@ def cache_load(project, stock):
         with np.load(CACHE/f'{project}-{stock}.npz',allow_pickle=False) as data:
             times,prices=validate_series(data['times'],data['prices'])
             stamp=datetime.fromisoformat(str(data['watermark'].item()))
-            if stamp.tzinfo is None or stamp.timestamp()>time.time()+60 or (datetime.now(timezone.utc)-stamp).total_seconds()>86400:
+            if stamp.tzinfo is None or stamp.timestamp()>time.time()+60 or (datetime.now(timezone.utc)-stamp).total_seconds()>7*86400:
                 raise ValueError('Expired cache')
-            if int(data['project'])!=project or int(data['stock'])!=stock or len(times)>259202:
+            if int(data['project'])!=project or int(data['stock'])!=stock or len(times)>181*1440+2:
                 raise ValueError('Invalid cache')
             if times[-1] > time.time()/60+1:
                 raise ValueError('Future cache')
