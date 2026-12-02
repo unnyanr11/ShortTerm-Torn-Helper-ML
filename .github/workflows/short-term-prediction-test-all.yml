@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       retrigger:
-        description: Run the full batch one more time after five minutes
+        description: Keep running the full batch five minutes after each successful prediction
         type: boolean
         default: true
 permissions:
@@ -32,12 +32,12 @@ jobs:
         run: python python/stock_ml/actions_runner.py --mode predict --first-stock 1 --last-stock 35
         env:
           STOCK_ML_PROJECTS_JSON: ${{ secrets.STOCK_ML_PROJECTS_JSON }}
-      # Wait after prediction, then dispatch one fresh run with repetition disabled.
+      # Queue the next complete run only after a successful prediction batch.
       - name: Retrigger the full workflow after five minutes
-        if: "!cancelled() && inputs.retrigger && (steps.predict.outcome == 'success' || steps.predict.outcome == 'failure')"
+        if: inputs.retrigger && steps.predict.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           sleep 300
-          gh workflow run short-term-prediction-test-all.yml --ref main -f retrigger=false
+          gh workflow run short-term-prediction-test-all.yml --ref main -f retrigger=true
