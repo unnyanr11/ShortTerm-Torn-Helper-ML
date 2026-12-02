@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 
 from actions_runner import stock_assignments
 from diagnostics import safe_error
-from realtime_model import SHORT_HORIZONS, SHORT_RANGES, calibrate, feature_matrix, infer, prepare_series, train_range
+from realtime_model import SHORT_HORIZONS, SHORT_RANGES, baseline_forecast, calibrate, feature_matrix, infer, prepare_series, train_range
 from realtime_store import connect, save_payloads
 
 FOLDS = 30
@@ -54,22 +54,29 @@ def evaluate_fold(times, prices, origin):
     if point == len(times) or times[point] != origin:
         return []
     train_times, train_prices = times[:end], prices[:end]
-    prepared_training = prepare_series(train_times, train_prices)
+    prepared_training = prepare_series(train_times, train_prices) if end else None
     prepared_origin = prepare_series(times[:point + 1], prices[:point + 1])
     results = []
     for window in SHORT_RANGES:
         features, valid = feature_matrix(times[:point + 1], prices[:point + 1],
                                          [origin], window, prepared_origin)
-        if not valid[0]:
-            continue
         models = train_range(train_times, train_prices, "short", window,
-                             SHORT_HORIZONS, prepared_training)
-        for horizon, model in models.items():
+                             SHORT_HORIZONS, prepared_training) if end and valid[0] else {}
+        for horizon in SHORT_HORIZONS:
+            model = models.get(horizon, {})
             target = np.searchsorted(times, origin + horizon)
-            if model["status"] != "ready" or target == len(times) or times[target] != origin + horizon:
+            if target == len(times) or times[target] != origin + horizon:
+                continue
+            actual = float(prices[target] / prices[point] - 1)
+            left = np.searchsorted(times, origin - window, side="right")
+            trend = baseline_forecast(times[left:point + 1], prices[left:point + 1],
+                                      origin, window, horizon)
+            if trend["status"] == "ready":
+                results.append(dict(method="trend", window=window, horizon=horizon, origin=int(origin),
+                                    raw=trend["raw_return"], actual=actual))
+            if model.get("status") != "ready":
                 continue
             raw = float(infer(model["parameters"], features[0]))
-            actual = float(prices[target] / prices[point] - 1)
             if not np.isfinite(raw) or not np.isfinite(actual):
                 continue
             expected_net = (1 + raw) * .999 - 1
@@ -115,7 +122,8 @@ def backtest_stock(task):
                 origin = latest - (FOLDS - 1 - fold) * DAY_MINUTES
                 results = evaluate_fold(times, prices, origin)
                 if not results:
-                    raise RuntimeError(f"No complete results for fold {fold}")
+                    # A missing historical origin is a completed scan with no usable samples.
+                    results = [{"method": "missing"}]
                 registry.execute("""insert into stock_ml_batch.folds values (%s,%s,%s,%s)
                     on conflict do nothing""", (cycle, stock, fold, Jsonb(results)))
                 print(f"stock={stock} fold={fold + 1}/{FOLDS} results={len(results)}", flush=True)
@@ -169,22 +177,28 @@ def run_calibration(conn, cycle, config):
                         (cycle, stock)).fetchone():
             continue
         groups = defaultdict(list)
+        trends = defaultdict(list)
         for (rows,) in conn.execute("""select results from stock_ml_batch.folds
                 where cycle=%s and stock=%s order by fold""", (cycle, stock)):
             for row in rows:
-                groups[stock, "short", row["window"], row["horizon"]].append((row["raw"], row["actual"]))
-        candidates = {key: calibrate(rows) for key, rows in groups.items()}
-        approved = {key: result for key, result in candidates.items() if result["active"]}
-        if approved:
+                if row.get("method") == "missing":
+                    continue
+                history = trends if row.get("method") == "trend" else groups
+                history[stock, "short", row["window"], row["horizon"]].append((row["raw"], row["actual"]))
+        keys = [(stock, "short", window, horizon) for window in SHORT_RANGES for horizon in SHORT_HORIZONS]
+        candidates = {key: {**calibrate(groups[key]), "trend": calibrate(trends[key])} for key in keys}
+        approved = sum(result["active"] for result in candidates.values())
+        trend_approved = sum(result["trend"]["active"] for result in candidates.values())
+        if candidates:
             with connect(dsn) as shard, shard.transaction():
                 assignment = shard.execute("select project_number, enabled from stock_engine.settings where singleton").fetchone()
                 if assignment != (project, True):
                     raise RuntimeError("Calibration stock assignment mismatch")
-                save_payloads(shard, "calibration", approved)
+                save_payloads(shard, "calibration", candidates)
                 shard.execute("update stock_engine.ml_v2_health set last_calibration=now() where singleton")
         conn.execute("insert into stock_ml_batch.calibrated_stocks values (%s,%s,%s)",
-                     (cycle, stock, len(approved)))
-        print(f"stock={stock} accepted={len(approved)} evaluated={len(candidates)}", flush=True)
+                     (cycle, stock, approved))
+        print(f"stock={stock} accepted={approved} trend_accepted={trend_approved} evaluated={len(candidates)}", flush=True)
     conn.execute("update stock_ml_batch.cycles set calibrated_at=now() where cycle=%s", (cycle,))
 
 

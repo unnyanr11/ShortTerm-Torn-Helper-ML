@@ -28,4 +28,5 @@ jobs:
           STOCK_ML_COORDINATOR_DSN: ${{ secrets.STOCK_ML_COORDINATOR_DSN }}
       - run: python python/stock_ml/actions_runner.py --mode train --first-stock 1 --last-stock 35
         env:
+          STOCK_ML_COORDINATOR_DSN: ${{ secrets.STOCK_ML_COORDINATOR_DSN }}
           STOCK_ML_PROJECTS_JSON: ${{ secrets.STOCK_ML_PROJECTS_JSON }}

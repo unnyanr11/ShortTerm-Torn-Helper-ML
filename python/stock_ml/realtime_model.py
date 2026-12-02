@@ -224,6 +224,16 @@ def baseline_forecast(times, prices, origin, window, horizon):
                 validation=None)
 
 
+def apply_trend_calibration(trend, calibration):
+    if trend['status'] != 'ready' or not calibration or not calibration['active']:
+        return trend
+    value = trend['raw_return'] * calibration['scale'] + calibration['bias']
+    if not np.isfinite(value) or abs(value) > .5:
+        return trend
+    return dict(trend, predicted_return=value, calibrated=True,
+                error_q90=calibration['error_q90'], calibration_samples=calibration['samples'])
+
+
 def analyze_drawdown_recovery(times, prices, analysis_days=30, outcome_days=7):
     """Backtest 2/3/4/5% drawdowns using archived hourly observations.
 

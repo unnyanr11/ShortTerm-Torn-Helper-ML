@@ -13,7 +13,7 @@ import sys
 import time
 import numpy as np
 from realtime_model import (COMBINATIONS,SHORT_RANGES,LONG_RANGES,SHORT_HORIZONS,
-    LONG_HORIZONS,prepare_series,feature_matrix,train_range,make_result,baseline_forecast,calibrate,validate_series)
+    LONG_HORIZONS,prepare_series,feature_matrix,train_range,make_result,baseline_forecast,apply_trend_calibration,calibrate,validate_series)
 from diagnostics import safe_error,project_connection,ConnectionStageError
 from realtime_store import connect,load_payloads,save_payloads,save_results,read_prices,check_outcomes,health
 
@@ -47,6 +47,36 @@ def cache_save(project,stock,prices,watermark):
 
 def is_due(previous, seconds, now=None):
     return previous is None or ((now or datetime.now(timezone.utc))-previous).total_seconds()>=seconds
+
+
+def load_backtest_evidence(dsn, stock):
+    with connect(dsn) as conn:
+        rows = conn.execute("""select f.results from stock_ml_batch.folds f
+            where f.stock=%s and f.cycle=(
+                select c.cycle from stock_ml_batch.cycles c
+                where c.due_at is not null and c.cycle >=
+                    (select stopped_at from stock_ml_batch.control where singleton)
+                order by c.cycle desc limit 1
+            ) order by f.fold""", (stock,)).fetchall()
+    groups = {}
+    for (results,) in rows:
+        for row in results:
+            if "model" in row:
+                groups.setdefault((row["window"], row["horizon"]), []).append(row)
+    return groups
+
+
+def apply_backtest_evidence(model, rows):
+    if model["status"] != "ready":
+        return
+    metrics = model["metrics"]
+    metrics["backtest_samples"] = len(rows)
+    if len(rows) < 20:
+        return
+    mae = float(np.mean([abs(row["raw"] - row["actual"]) for row in rows]))
+    baseline = float(np.mean([abs(row["actual"]) for row in rows]))
+    metrics.update(backtest_mae=mae, backtest_baseline_mae=baseline,
+                   approved=bool(metrics["approved"] and mae < baseline))
 
 
 def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combined', stock_id=None):
@@ -91,6 +121,7 @@ def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combin
             save_payloads(conn,'calibration',corrections)
             conn.execute('update stock_engine.ml_v2_health set last_calibration=now() where singleton')
             conn.execute("delete from stock_engine.ml_v2_checks where origin_at<now()-interval '180 days'")
+        backtests = load_backtest_evidence(os.environ['STOCK_ML_COORDINATOR_DSN'], stock_id) if mode == 'train' and os.getenv('STOCK_ML_COORDINATOR_DSN') else {}
         started=time.monotonic()
         results={}
         for stock in stocks:
@@ -106,7 +137,9 @@ def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combin
                         continue
                     for window in ranges:
                         fitted=train_range(times,values,style,window,horizons,prepared)
-                        for model in fitted.values():
+                        for horizon, model in fitted.items():
+                            if mode == 'train':
+                                apply_backtest_evidence(model, backtests.get((window, horizon), ()))
                             model.setdefault('trained_through',int(times[-1]))
                         mapping={(stock,style,window,h):m for h,m in fitted.items()}
                         save_payloads(conn,'models',mapping)
@@ -135,7 +168,7 @@ def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combin
                     if trend['status'] == 'ready':
                         trend['training_status'] = result['status']
                         trend['training_reason'] = result['reason']
-                        result = trend
+                        result = apply_trend_calibration(trend, (corrections.get(key) or {}).get('trend'))
                 result.update(stock_id=stock,style=style,analysis_minutes=window,horizon_minutes=horizon,
                     origin_minute=origin,origin_price=float(values[-1]),computed_at=time.time(),
                     max_age_minutes=15,prediction_engine='python',execution_mode='github-actions')
@@ -155,7 +188,7 @@ def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combin
         statuses = Counter(r['status'] for r in results.values())
         trends = sum(bool(r.get('forecast_method')) for r in results.values())
         print(json.dumps(dict(event='actions_cycle',project=project,stock=stock_id,
-            trained=train_due,calibrated=calibrate_due,combinations=len(results),
+            trained=train_due,calibrated=calibrate_due,backtest_combinations=len(backtests),combinations=len(results),
             ready=statuses['ready'],ml_ready=statuses['ready']-trends,trend_ready=trends,
             statuses=dict(statuses),seconds=round(elapsed,3))),flush=True)
 
