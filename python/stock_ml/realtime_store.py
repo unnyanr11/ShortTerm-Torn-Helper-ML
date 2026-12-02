@@ -24,12 +24,16 @@ def connect(dsn):
             time.sleep(2 ** attempt)
 
 
-def load_payloads(conn, table):
+def load_payloads(conn, table, *, stock_id=None):
     # Table identifiers come only from this fixed allowlist, never from requests.
     if table not in ('models', 'calibration', 'latest'):
         raise ValueError('invalid table')
-    return {tuple(row[:4]): row[4] for row in conn.execute(
-        f'select {KEYS},payload from stock_engine.ml_v2_{table}').fetchall()}
+    query = f'select {KEYS},payload from stock_engine.ml_v2_{table}'
+    args = ()
+    if stock_id is not None:
+        query += ' where stock_id=%s'
+        args = (stock_id,)
+    return {tuple(row[:4]): row[4] for row in conn.execute(query, args).fetchall()}
 
 
 def merge_prices(old, rows, cutoff):

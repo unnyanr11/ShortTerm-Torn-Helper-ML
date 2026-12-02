@@ -95,8 +95,8 @@ def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combin
             raise ValueError('Install realtime_setup.sql first')
         train_due=mode=='train' or (mode=='combined' and (force_train or is_due(state[0],600)))
         calibrate_due=mode=='combined' and (force_calibrate or is_due(state[1],10800))
-        models=load_payloads(conn,'models')
-        corrections=load_payloads(conn,'calibration')
+        models={} if mode == 'train' else load_payloads(conn,'models',stock_id=stock_id)
+        corrections={} if mode == 'train' else load_payloads(conn,'calibration',stock_id=stock_id)
         stocks=[r[0] for r in conn.execute('select stock_id from stock_engine.stocks order by stock_id').fetchall()]
         if not stocks or any(s not in (project*2-1,project*2) or s>35 for s in stocks):
             raise ValueError('Invalid stock assignment')
