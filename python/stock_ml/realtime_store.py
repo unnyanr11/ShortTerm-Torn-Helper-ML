@@ -9,9 +9,19 @@ KEYS = 'stock_id,style,analysis_minutes,horizon_minutes'
 
 
 def connect(dsn):
-    conn = psycopg.connect(dsn, sslmode='require', connect_timeout=10, autocommit=True)
-    conn.execute("set statement_timeout='15s'")
-    return conn
+    # Bound retries for transport failures, including transient pooler saturation.
+    for attempt in range(3):
+        conn = None
+        try:
+            conn = psycopg.connect(dsn, sslmode='require', connect_timeout=10, autocommit=True)
+            conn.execute("set statement_timeout='15s'")
+            return conn
+        except psycopg.OperationalError as exc:
+            if conn is not None:
+                conn.close()
+            if attempt == 2 or (exc.sqlstate and not exc.sqlstate.startswith('08') and exc.sqlstate != '53300'):
+                raise
+            time.sleep(2 ** attempt)
 
 
 def load_payloads(conn, table):

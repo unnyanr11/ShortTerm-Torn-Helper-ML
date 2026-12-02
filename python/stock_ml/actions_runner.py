@@ -49,20 +49,20 @@ def is_due(previous, seconds, now=None):
     return previous is None or ((now or datetime.now(timezone.utc))-previous).total_seconds()>=seconds
 
 
-def load_backtest_evidence(dsn, stock):
+def load_backtest_evidence(dsn, stocks):
     with connect(dsn) as conn:
-        rows = conn.execute("""select f.results from stock_ml_batch.folds f
-            where f.stock=%s and f.cycle=(
+        rows = conn.execute("""select f.stock, f.results from stock_ml_batch.folds f
+            where f.stock=any(%s) and f.cycle=(
                 select c.cycle from stock_ml_batch.cycles c
                 where c.due_at is not null and c.cycle >=
                     (select stopped_at from stock_ml_batch.control where singleton)
                 order by c.cycle desc limit 1
-            ) order by f.fold""", (stock,)).fetchall()
+            ) order by f.fold""", (stocks,)).fetchall()
     groups = {}
-    for (results,) in rows:
+    for stock, results in rows:
         for row in results:
             if "model" in row:
-                groups.setdefault((row["window"], row["horizon"]), []).append(row)
+                groups.setdefault(stock, {}).setdefault((row["window"], row["horizon"]), []).append(row)
     return groups
 
 
@@ -79,7 +79,7 @@ def apply_backtest_evidence(model, rows):
                    approved=bool(metrics["approved"] and mae < baseline))
 
 
-def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combined', stock_id=None):
+def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combined', stock_id=None, backtests=None):
     with project_connection(connect,dsn) as conn:
         lock_key = (74183000, project) if stock_id is None else (74183001 if mode == 'predict' else 74183002, stock_id)
         if not conn.execute('select pg_try_advisory_lock(%s,%s)',lock_key).fetchone()[0]:
@@ -121,7 +121,7 @@ def process(project,dsn,force_train=False,force_calibrate=False, *, mode='combin
             save_payloads(conn,'calibration',corrections)
             conn.execute('update stock_engine.ml_v2_health set last_calibration=now() where singleton')
             conn.execute("delete from stock_engine.ml_v2_checks where origin_at<now()-interval '180 days'")
-        backtests = load_backtest_evidence(os.environ['STOCK_ML_COORDINATOR_DSN'], stock_id) if mode == 'train' and os.getenv('STOCK_ML_COORDINATOR_DSN') else {}
+        backtests = backtests or {}
         started=time.monotonic()
         results={}
         for stock in stocks:
@@ -223,14 +223,14 @@ def stock_assignments(first, last, config):
 
 
 def run_stock(task):
-    stock, project, dsn, mode = task
+    stock, project, dsn, mode, backtests = task
     try:
-        process(project, dsn, mode=mode, stock_id=stock)
+        process(project, dsn, mode=mode, stock_id=stock, backtests=backtests)
         return True
     except Exception as exc:
         original = exc.original if isinstance(exc, ConnectionStageError) else exc
         print(json.dumps(dict(event='stock_failed', stock=stock, project=project,
-            error=type(original).__name__, **safe_error(original, 'database_work'))), flush=True)
+            error=type(original).__name__, **safe_error(original, 'connect' if isinstance(exc, ConnectionStageError) else 'database_work'))), flush=True)
         return False
 
 
@@ -253,12 +253,19 @@ def main():
             assignments = stock_assignments(args.first_stock, args.last_stock, config)
         except ValueError as exc:
             parser.error(str(exc))
+        evidence = {}
+        if args.mode == 'train' and (dsn := os.getenv('STOCK_ML_COORDINATOR_DSN')):
+            try:
+                evidence = load_backtest_evidence(dsn, [stock for stock, _, _ in assignments])
+            except Exception as exc:
+                print(json.dumps(safe_error(exc, 'training_coordinator')), flush=True)
+                return 1
         workers = len(assignments)
         if args.mode == 'train':
             available = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
             workers = min(workers, available)
         with ProcessPoolExecutor(max_workers=workers, mp_context=get_context('spawn')) as executor:
-            results = list(executor.map(run_stock, [(*assignment, args.mode) for assignment in assignments]))
+            results = list(executor.map(run_stock, [(*assignment, args.mode, evidence.get(assignment[0])) for assignment in assignments]))
         cache_output()
         return int(not all(results))
     failed=False
