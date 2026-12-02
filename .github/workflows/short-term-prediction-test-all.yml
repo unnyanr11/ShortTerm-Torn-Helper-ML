@@ -8,7 +8,6 @@ on:
         default: true
 permissions:
   contents: read
-  actions: write
 concurrency:
   group: short-term-prediction-test-all
   cancel-in-progress: false
@@ -28,13 +27,19 @@ jobs:
           cache-dependency-path: python/stock_ml/requirements.txt
       - run: python -m pip install -r python/stock_ml/requirements.txt
       - name: Predict all 35 stocks
-        id: predict
         run: python python/stock_ml/actions_runner.py --mode predict --first-stock 1 --last-stock 35
         env:
           STOCK_ML_PROJECTS_JSON: ${{ secrets.STOCK_ML_PROJECTS_JSON }}
-      # Queue the next complete run only after a successful prediction batch.
-      - name: Retrigger the full workflow after five minutes
-        if: inputs.retrigger && steps.predict.outcome == 'success'
+  retrigger:
+    name: Retrigger after five minutes
+    needs: run
+    if: inputs.retrigger && needs.run.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Wait and dispatch the next all-stock run
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
