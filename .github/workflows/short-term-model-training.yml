@@ -1,6 +1,7 @@
 name: Short-term model training
 on:
   workflow_dispatch:
+  workflow_call:
   schedule:
     - cron: '*/30 * * * *'
 permissions:

@@ -36,3 +36,8 @@ jobs:
           cache-dependency-path: python/stock_ml/requirements.txt
       - run: python -m pip install -r python/stock_ml/requirements.txt
       - run: python python/stock_ml/short_term_cycles.py calibrate --cycle "$CYCLE"
+  refresh_models:
+    needs: calibration
+    if: needs.calibration.result == 'success'
+    uses: ./.github/workflows/short-term-model-training.yml
+    secrets: inherit
