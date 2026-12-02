@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       retrigger:
-        description: Keep running the full batch five minutes after each successful prediction
+        description: Queue the next full batch five minutes after the timer job starts
         type: boolean
         default: true
 permissions:
@@ -32,8 +32,7 @@ jobs:
           STOCK_ML_PROJECTS_JSON: ${{ secrets.STOCK_ML_PROJECTS_JSON }}
   retrigger:
     name: Retrigger after five minutes
-    needs: run
-    if: inputs.retrigger && needs.run.result == 'success'
+    if: github.repository == 'unnyanr11/ShortTerm-Torn-Helper-ML' && github.ref == 'refs/heads/main' && inputs.retrigger
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
