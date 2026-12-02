@@ -18,3 +18,6 @@ Torn Helper already reads forecasts and calibration from the stock shards. The a
 
 - Live training reads the latest completed backtest cycle. With at least 20 results for a stock/window/horizon, backtest error must beat a flat-price baseline before the trained model can issue directional signals. Training can bootstrap before a cycle finishes.
 - Backtesting scores the linear trend independently of ML. Calibration publishes separate corrections for each method after holdout checks. Backend trend forecasts keep their Wait signal even when a correction is active.
+
+- Master Start dispatches prediction, training, and all nine backtest batches. The batches share one exact UTC timestamp, and the final batch triggers calibration, which triggers another training run. Retry a Master Start batch with the original timestamp and `exact_cycle` enabled. Training, backtesting, and calibration require `SHORT_TERM_ML_ENABLED=true`.
+- Master Stop disables the coordinator and cancels active and queued runs, including calibration and training jobs called by a backtest workflow.

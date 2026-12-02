@@ -207,6 +207,7 @@ def main():
     parser.add_argument("action", choices=("backtest", "calibrate", "start", "stop", "status"))
     parser.add_argument("--batch", type=int, choices=range(1, 10))
     parser.add_argument("--cycle", default="")
+    parser.add_argument("--exact-cycle", action="store_true")
     args = parser.parse_args()
     try:
         with coordinator() as conn:
@@ -214,13 +215,18 @@ def main():
                 conn.execute("""update stock_ml_batch.control set enabled=%s,
                     stopped_at=case when %s then stopped_at else now() end where singleton""",
                              (args.action == "start", args.action == "start"))
+                if args.action == "start" and (output := os.getenv("GITHUB_OUTPUT")):
+                    cycle = conn.execute("select clock_timestamp()").fetchone()[0]
+                    with open(output, "a") as file:
+                        file.write(f"cycle={cycle.isoformat()}\n")
                 return
             if args.action == "status":
                 if not conn.execute("select enabled from stock_ml_batch.control where singleton").fetchone()[0]:
                     raise RuntimeError("Short-term ML is stopped")
                 return
             config = json.loads(os.environ["STOCK_ML_PROJECTS_JSON"])
-            cycle = cycle_at(datetime.fromisoformat(args.cycle) if args.cycle else datetime.now(UTC))
+            anchor = datetime.fromisoformat(args.cycle) if args.cycle else datetime.now(UTC)
+            cycle = anchor.astimezone(UTC) if args.exact_cycle or args.action == "calibrate" else cycle_at(anchor)
             if args.action == "calibrate":
                 run_calibration(conn, cycle, config)
                 return

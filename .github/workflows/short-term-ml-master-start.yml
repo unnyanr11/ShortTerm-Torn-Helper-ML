@@ -23,9 +23,22 @@ jobs:
           cache: pip
           cache-dependency-path: python/stock_ml/requirements.txt
       - run: python -m pip install -r python/stock_ml/requirements.txt
-      - run: python python/stock_ml/short_term_cycles.py start
-      - name: Start all-stock prediction
+      - name: Open a shared backtest cycle
+        id: start
+        run: python python/stock_ml/short_term_cycles.py start
+      - name: Dispatch short-term ML workflows
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh workflow run short-term-prediction-test-all.yml --ref main -f retrigger=true
+          BACKTEST_CYCLE: ${{ steps.start.outputs.cycle }}
+          ML_ENABLED: ${{ vars.SHORT_TERM_ML_ENABLED }}
+        run: |
+          gh workflow run short-term-prediction-test-all.yml --ref main -f retrigger=true
+          if [[ "$ML_ENABLED" != true ]]; then
+            echo "::error::Set SHORT_TERM_ML_ENABLED=true to run training, backtesting and calibration."
+            exit 1
+          fi
+          gh workflow run short-term-model-training.yml --ref main
+          for batch in {1..9}; do
+            gh workflow run "short-term-backtest-batch-$batch.yml" --ref main -f cycle="$BACKTEST_CYCLE" -f exact_cycle=true
+          done
