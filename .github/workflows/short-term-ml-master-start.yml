@@ -2,6 +2,7 @@ name: Short-term ML master start
 on: workflow_dispatch
 permissions:
   contents: read
+  actions: write
 concurrency:
   group: short-term-ml-control
   cancel-in-progress: false
@@ -23,3 +24,8 @@ jobs:
           cache-dependency-path: python/stock_ml/requirements.txt
       - run: python -m pip install -r python/stock_ml/requirements.txt
       - run: python python/stock_ml/short_term_cycles.py start
+      - name: Start all-stock prediction
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run short-term-prediction-test-all.yml --ref main -f retrigger=true
