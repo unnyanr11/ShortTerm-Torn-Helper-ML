@@ -39,7 +39,7 @@ jobs:
           root = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs"
           managed = re.compile(
               r"\.github/workflows/short-term-(?:prediction-test-all|"
-              r"prediction-batch-[1-6]|backtest-batch-[1-9]|model-training|model-calibration)\.yml"
+              r"backtest-batch-[1-9]|model-training|model-calibration)\.yml"
           )
           
           def api(path, *options, check=True):
